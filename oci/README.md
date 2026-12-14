@@ -125,6 +125,9 @@ in step 2 go with the cluster.
 | `worker_node_pool` | Optional worker pool: `enabled` (default `false`), shape, OCPUs, memory, `size`, `preemptible` |
 | `api_allowed_cidr`, `allow_public_api_endpoint` | Who may reach the public API endpoint (TCP 6443). Required: unset or a `/0` is rejected unless `allow_public_api_endpoint = true`, so the API is never open to any address by default |
 | `static_credentials_user_ocid` | Option B: IAM user to create an S3-compatibility key for (default `null`: instance principals) |
+| `data_retention_days` | Delete objects in the metadata bucket this many days after they were written (default 30; `0` or `null` keeps everything, no lifecycle policy). See Data retention. |
+| `data_cold_storage_days` | Optional, off by default (`null` or `0`): move objects to `data_cold_storage_class` this many days after they were written; must be less than `data_retention_days`. |
+| `data_cold_storage_class` | Tier for `data_cold_storage_days`: `INFREQUENT_ACCESS` (default) or `ARCHIVE`. Archive objects must be restored before Union can read them. |
 | `fast_registration_retention_days` | Days before fast-registration objects are deleted (default 7) |
 
 `helm/`:
@@ -135,6 +138,18 @@ in step 2 go with the cluster.
 | `union_org_name` (required) | Union organization name (`global.ORG_NAME`) |
 | `union_control_plane_host` (required) | The control plane host Union gave you, no scheme or port (`global.CONTROLPLANE_HOST`). The OCI deploy page documents no `<org>.union.ai` default, so none is guessed |
 | `infra_state` | Where the infra state is (default: `../infra/terraform.tfstate`); see "State and backends" |
+
+## Data retention
+
+Deleting objects means the metadata bucket's run metadata, inputs and outputs, code bundles, checkpoints and run history older than the age are gone: those runs can no longer be inspected, resumed or re-run. Once the 7-day window for previous versions has passed, the data cannot be recovered. `data_retention_days` (default 30) adds an object lifecycle policy to the metadata bucket with a DELETE rule for objects and, because the bucket is versioned, one for previous object versions 7 days after they become previous (a fixed window, so data is removed at the age and the last version of each object lingers up to 7 more days). `0` or `null` creates no policy and keeps everything. The fast-registration bucket keeps its own `fast_registration_retention_days` policy. The rules run only because of the `objectstorage-<region>` service policy this root already creates.
+
+The rule applies to objects already in the bucket, not only to new ones. The first `terraform apply` after you upgrade to a version that has this variable, left at the default, deletes everything more than 30 days old as soon as the storage service next runs its lifecycle job, with no confirmation. To keep existing data, set `data_retention_days` to `0`, `null` or an age longer than your oldest data before that apply.
+
+`data_cold_storage_days` (off by default) adds a rule that moves objects to the `data_cold_storage_class` tier before the delete fires: `INFREQUENT_ACCESS` (default) or `ARCHIVE`. Archive objects must be restored before Union can read them. Each tier bills a minimum storage duration (31 days for Infrequent Access, 90 for Archive), so an object deleted sooner is still charged for the rest of it (early deletion charge).
+
+The UI still lists runs whose data has been deleted, and opening their inputs or outputs fails. Cached task outputs older than the age are deleted too, so a later run that hits such a cache entry can fail: turn caching off or bump the cache version for long-lived caches, or raise the age.
+
+The Terraform state backend bucket is yours (this repository creates none) and never gets a rule.
 
 ## Outputs
 

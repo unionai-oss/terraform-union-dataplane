@@ -125,6 +125,10 @@ cluster under the helm state, which then only `terraform -chdir=crusoe/helm stat
 | `union_org_name` (required) | Union organization name (`global.ORG_NAME`) |
 | `infra_state` | Where the infra state is (section "State and backends"); default the local `../infra/terraform.tfstate` |
 
+## Data retention
+
+Crusoe has no data-retention setting: `data_retention_days`, `data_cold_storage_days` and `data_cold_storage_class` are not added. The only retention the pinned `crusoe` provider offers on `crusoe_storage_s3_bucket` is `retention_period` with `object_lock_enabled`, which locks objects against deletion (WORM) rather than deleting them after an age, and the provider has no lifecycle resource. Nothing here deletes Flyte's data, so the bucket grows until you clean it up yourself. The Terraform state backend bucket is yours (this repository creates none) and never gets a rule.
+
 ## Outputs
 
 `infra/`: `bucket_name`, `cluster_endpoint`, `cluster_id`, `cluster_name`, `helm_values` (the Crusoe layer of the
@@ -151,7 +155,7 @@ endpoint of its own.
   apply waits out its 15-minute timeout with crashlooping pods. Reading the Secret from Terraform would copy it into
   state, so Apply step 3 is the only guard.
 - **Container registry.** The Crusoe pages do not ask for one (use `--image` or the remote builder).
-- **CORS and lifecycle rules on the bucket.** Not on the Crusoe pages, and the provider has no resource for them.
+- **CORS and lifecycle rules on the bucket.** Not on the Crusoe pages, and the provider has no resource for them (Data retention).
 - **Workload identity.** Crusoe uses static access keys per the docs (`authType: accesskey`).
 - **Separate fast-registration bucket.** The Crusoe values file uses one bucket for both; so does this.
 - **Autoscaling, spot pools.** CMK node pools here have a fixed `node_count`; the docs list no Crusoe-specific

@@ -19,6 +19,14 @@ locals {
       roles    = ["storage.editor"]
     }]
   }
+
+  # 0 or null keeps everything: no expiration rule.
+  data_retention_on = coalesce(var.data_retention_days, 0) > 0
+
+  # Old versions of the versioned metadata bucket are deleted this many days after they become noncurrent: long enough to
+  # recover an accidental overwrite, short enough that the delete at data_retention_days actually frees storage.
+  # A fixed window, not data_retention_days, so data does not live twice as long as the setting.
+  data_noncurrent_days = 7
 }
 
 resource "nebius_storage_v1_bucket" "metadata" {
@@ -28,6 +36,27 @@ resource "nebius_storage_v1_bucket" "metadata" {
   versioning_policy = "ENABLED"
   cors              = local.code_viewer_cors
   bucket_policy     = local.union_bucket_policy
+
+  # Flyte never cleans up its own run data, so the bucket expires it. The bucket is versioned, so old versions go too.
+  # lifecycle_configuration is optional and computed, so null would keep a rule left by an earlier apply, and the
+  # provider schema documents "one or more rules", not an empty list, as a way to clear them. The documented way to
+  # have no active rule is status DISABLED: it replaces the old rule and never runs. The API wants a positive day
+  # count even then, hence the placeholder 1.
+  lifecycle_configuration = {
+    rules = [{
+      id     = "expire-data"
+      status = local.data_retention_on ? "ENABLED" : "DISABLED"
+      expiration = {
+        days = local.data_retention_on ? var.data_retention_days : 1
+      }
+      noncurrent_version_expiration = {
+        noncurrent_days = local.data_noncurrent_days
+      }
+      abort_incomplete_multipart_upload = {
+        days_after_initiation = 7
+      }
+    }]
+  }
 }
 
 resource "nebius_storage_v1_bucket" "fast_registration" {

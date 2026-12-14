@@ -30,4 +30,10 @@ override_resource {
 
 run "plan" {
   command = plan
+
+  # No example sets data_retention_days, so every shipped configuration gets the default rule.
+  assert {
+    condition     = one([for r in oci_objectstorage_object_lifecycle_policy.metadata[0].rules : r if r.target == "objects" && r.action == "DELETE"]).time_amount == "30"
+    error_message = "every example gets the default rule: delete at 30 days; an example that sets data_retention_days needs its own assertion"
+  }
 }

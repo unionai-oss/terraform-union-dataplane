@@ -8,6 +8,15 @@ locals {
     response_header = ["ETag"]
     max_age_seconds = 3600
   }
+
+  # 0 or null keeps everything: no delete rule. Cold storage can be on without it, and then only moves objects.
+  data_retention_on    = coalesce(var.data_retention_days, 0) > 0
+  data_cold_storage_on = coalesce(var.data_cold_storage_days, 0) > 0
+
+  # Old versions of the versioned metadata bucket are deleted this many days after they become noncurrent: long enough to
+  # recover an accidental overwrite, short enough that the delete at data_retention_days actually frees storage.
+  # A fixed window, not data_retention_days, so data does not live twice as long as the setting.
+  data_noncurrent_days = 7
 }
 
 resource "google_storage_bucket" "metadata" {
@@ -19,6 +28,50 @@ resource "google_storage_bucket" "metadata" {
 
   versioning {
     enabled = true
+  }
+
+  # Flyte never cleans up its own run data, so the bucket expires it.
+  dynamic "lifecycle_rule" {
+    # A single-element list turns the rule on only when retention is on.
+    for_each = local.data_retention_on ? [1] : []
+    content {
+      condition {
+        age = var.data_retention_days
+      }
+      action {
+        type = "Delete"
+      }
+    }
+  }
+
+  # The bucket is versioned: deleting the live object only archives it, so the archived versions go too.
+  dynamic "lifecycle_rule" {
+    # Archived versions only exist to be deleted along with the live objects, so the same condition.
+    for_each = local.data_retention_on ? [1] : []
+    content {
+      condition {
+        with_state                 = "ARCHIVED"
+        days_since_noncurrent_time = local.data_noncurrent_days
+      }
+      action {
+        type = "Delete"
+      }
+    }
+  }
+
+  # Optional colder storage class before the delete rule fires.
+  dynamic "lifecycle_rule" {
+    # A single-element list turns the rule on only when a cold-storage age is set.
+    for_each = local.data_cold_storage_on ? [1] : []
+    content {
+      condition {
+        age = var.data_cold_storage_days
+      }
+      action {
+        type          = "SetStorageClass"
+        storage_class = var.data_cold_storage_class
+      }
+    }
   }
 
   cors {

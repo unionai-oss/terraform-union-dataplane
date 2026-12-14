@@ -3,6 +3,17 @@
 
 # --- Storage and registry
 
+locals {
+  # 0 or null keeps everything: no delete rule. Cold storage can be on without it, and then only moves objects.
+  data_retention_on    = coalesce(var.data_retention_days, 0) > 0
+  data_cold_storage_on = coalesce(var.data_cold_storage_days, 0) > 0
+
+  # Old versions of the versioned metadata bucket are deleted this many days after they become noncurrent: long enough to
+  # recover an accidental overwrite, short enough that the delete at data_retention_days actually frees storage.
+  # A fixed window, not data_retention_days, so data does not live twice as long as the setting.
+  data_noncurrent_days = 7
+}
+
 data "oci_objectstorage_namespace" "this" {
   compartment_id = var.compartment_ocid
 }
@@ -14,6 +25,61 @@ resource "oci_objectstorage_bucket" "metadata" {
   access_type    = "NoPublicAccess"
   versioning     = "Enabled" # general doc: versioning recommended on the metadata bucket
   freeform_tags  = local.labels
+}
+
+# Flyte never cleans up its own run data, so the metadata bucket expires it. One policy holds all of a bucket's rules.
+# Object Storage only runs them once the service is granted access (oci_identity_policy.object_storage_lifecycle).
+resource "oci_objectstorage_object_lifecycle_policy" "metadata" {
+  # No retention and no cold storage means nothing to configure, so no lifecycle policy at all.
+  count = local.data_retention_on || local.data_cold_storage_on ? 1 : 0
+
+  namespace = data.oci_objectstorage_namespace.this.namespace
+  bucket    = oci_objectstorage_bucket.metadata.name
+
+  # The delete rule exists only when retention is on.
+  dynamic "rules" {
+    # A single-element list turns the rule on or off.
+    for_each = local.data_retention_on ? [1] : []
+    content {
+      name        = "expire-data"
+      action      = "DELETE"
+      is_enabled  = true
+      target      = "objects"
+      time_amount = var.data_retention_days
+      time_unit   = "DAYS"
+    }
+  }
+
+  # The bucket is versioned: deleting the live object only makes it a previous version, so those go too.
+  dynamic "rules" {
+    # Previous versions only need deleting when the live objects are, so the same condition.
+    for_each = local.data_retention_on ? [1] : []
+    content {
+      name        = "expire-previous-versions"
+      action      = "DELETE"
+      is_enabled  = true
+      target      = "previous-object-versions"
+      time_amount = local.data_noncurrent_days
+      time_unit   = "DAYS"
+    }
+  }
+
+  # Optional move to Infrequent Access or Archive Storage before the delete rule fires.
+  dynamic "rules" {
+    # A single-element list turns the rule on only when a cold-storage age is set.
+    for_each = local.data_cold_storage_on ? [1] : []
+    content {
+      name        = "cold-storage-data"
+      action      = var.data_cold_storage_class
+      is_enabled  = true
+      target      = "objects"
+      time_amount = var.data_cold_storage_days
+      time_unit   = "DAYS"
+    }
+  }
+
+  # The policy takes effect only once the service is allowed to act on the bucket, so the grant must exist first.
+  depends_on = [oci_identity_policy.object_storage_lifecycle]
 }
 
 resource "oci_objectstorage_bucket" "fast_registration" {

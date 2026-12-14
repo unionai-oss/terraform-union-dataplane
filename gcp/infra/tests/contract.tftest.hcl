@@ -125,6 +125,11 @@ run "basic" {
   }
 
   assert {
+    condition     = jsonencode(output.sandbox_runtimes) == jsonencode(jsondecode(file("../helm/tests/fixtures/basic.json")).sandbox_runtimes)
+    error_message = "output sandbox_runtimes differs from ../helm/tests/fixtures/basic.json"
+  }
+
+  assert {
     condition     = jsonencode(output.service_account_email) == jsonencode(jsondecode(file("../helm/tests/fixtures/basic.json")).service_account_email)
     error_message = "output service_account_email differs from ../helm/tests/fixtures/basic.json"
   }
@@ -227,6 +232,11 @@ run "gpu" {
   assert {
     condition     = jsonencode(output.region) == jsonencode(jsondecode(file("../helm/tests/fixtures/gpu.json")).region)
     error_message = "output region differs from ../helm/tests/fixtures/gpu.json"
+  }
+
+  assert {
+    condition     = jsonencode(output.sandbox_runtimes) == jsonencode(jsondecode(file("../helm/tests/fixtures/gpu.json")).sandbox_runtimes)
+    error_message = "output sandbox_runtimes differs from ../helm/tests/fixtures/gpu.json"
   }
 
   assert {

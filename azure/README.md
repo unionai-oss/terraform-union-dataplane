@@ -144,6 +144,8 @@ namespace go with the cluster.
 | `cluster_admin_principal_ids` | Extra Entra object IDs granted cluster-admin. |
 | `cors_origins` | Default follows the self-managed page's wildcards; the marketplace page says Azure needs the exact UI origin. Override if the Code Viewer is blocked. |
 | `namespace` | Namespace the chart is installed into (default `union`); the federated credentials are bound to it. |
+| `data_retention_days` | Delete blobs in the metadata container this many days after they were last modified (default 30; `0` or `null` keeps everything, no management policy). See Data retention. |
+| `data_cold_storage_days`, `data_cold_storage_class` | Optional, off by default (`null` or `0`): move blobs to the `cool` (default), `cold` or `archive` tier this many days after they were last modified; must be less than `data_retention_days`. |
 | `enable_key_vault`, `log_analytics_workspace_id`, `worker_namespaces`, `storage_shared_key_enabled` | Optional Key Vault, reuse of an existing workspace, multi-namespace federation (any number of namespaces; Azure rejects concurrent writes to one identity's federated credentials, and the azurerm provider serializes them itself), and shared-key access (off). |
 
 `helm/`:
@@ -154,6 +156,18 @@ namespace go with the cluster.
 | `union_org_name` | Required. Your Union organization (`global.ORG_NAME`). |
 | `union_control_plane_host` | Required. The control plane hostname, no scheme or port (`global.CONTROLPLANE_HOST`): copy it from the data plane's Azure deploy page in the Union UI. No host is guessed. |
 | `union_client_id` | Required. The client ID `uctl selfserve provision-dataplane-resources` printed (`global.AUTH_CLIENT_ID`). |
+
+## Data retention
+
+Deleting blobs means the metadata container's run metadata, inputs and outputs, code bundles, checkpoints and run history older than the age are gone: those runs can no longer be inspected, resumed or re-run. The data cannot be recovered: this root keeps no blob versions and no soft-deleted blobs. `data_retention_days` (default 30) creates an `azurerm_storage_management_policy` on the storage account with one rule: block blobs under the metadata container are deleted that many days after their last modification. `0` or `null` creates no policy and keeps everything. The one container also holds the fast-registration code bundles, so they expire with everything else. Blob versioning is not available on an account with the hierarchical namespace, so there are no old versions to clean up.
+
+The rule applies to blobs already in the container, not only to new ones. The first `terraform apply` after you upgrade to a version that has this variable, left at the default, deletes everything last modified more than 30 days ago as soon as the storage service next runs its lifecycle job, with no confirmation. To keep existing data, set `data_retention_days` to `0`, `null` or an age longer than your oldest data before that apply.
+
+`data_cold_storage_days` (off by default) moves blobs to the tier `data_cold_storage_class` names before the delete fires. Archived blobs must be rehydrated before Flyte can read them, and each tier bills a minimum storage duration (30 days for `cool`, 90 for `cold`, 180 for `archive`), so a blob deleted sooner is still charged for the rest of it (early deletion charge).
+
+The UI still lists runs whose data has been deleted, and opening their inputs or outputs fails. Cached task outputs older than the age are deleted too, so a later run that hits such a cache entry can fail: turn caching off or bump the cache version for long-lived caches, or raise the age.
+
+The Terraform state backend bucket is yours (this repository creates none) and never gets a rule.
 
 ## Outputs
 
@@ -168,8 +182,9 @@ namespace go with the cluster.
 
 ## Not covered, and why
 
-- **Lifecycle / retention rules**: the docs only recommend them and warn that a container-wide expiry breaks
-  `inputs.pb`/`outputs.pb` and caches; the safe prefix depends on your raw-data usage.
+- **A narrower retention prefix**: the docs warn that a container-wide expiry breaks `inputs.pb`/`outputs.pb` and
+  caches of older runs; `data_retention_days` (Data retention) expires the whole container on purpose, and `0` turns
+  it off.
 - **Metadata versioning**: the other clouds version the metadata bucket, but Azure does not support blob versioning
   on an account with the hierarchical namespace, which Union's `abfs://` paths need; the azurerm provider rejects
   `versioning_enabled` together with `is_hns_enabled`. `union-dataplane-tf` listed Azure as versioned but did not set

@@ -125,6 +125,7 @@ helm state, which then only `terraform -chdir=coreweave/helm state rm` clears.
 | `allow_public_api_endpoint` | Default `false`: the API server has no public ingress. `true` makes it reachable from any address (authentication still applies); the public ingress takes no CIDR list |
 | `host_prefix`, `pod_cidr`, `service_cidr`, `internal_lb_cidr` | VPC prefixes |
 | `separate_fast_registration_bucket`, `fast_registration_retention_days` | Second bucket with an expiry rule (default `false`: one bucket, no expiry) |
+| `data_retention_days` | Expire objects in the metadata bucket this many days after they were written (default 30; `0` or `null` keeps everything, no lifecycle rule). See Data retention. |
 | `access_key_duration_seconds` | Access key lifetime; default `0`, permanent |
 
 `helm/`:
@@ -135,6 +136,16 @@ helm state, which then only `terraform -chdir=coreweave/helm state rm` clears.
 | `union_control_plane_host` (required) | Control plane hostname, no scheme or port (`global.CONTROLPLANE_HOST`), for example `<org>.union.ai` |
 | `union_org_name` (required) | Union organization name (`global.ORG_NAME`) |
 | `infra_state` | Where the infra state is (section "State and backends"); default the local `../infra/terraform.tfstate` |
+
+## Data retention
+
+Expiring objects means the metadata bucket's run metadata, inputs and outputs, code bundles, checkpoints and run history older than the age are gone: those runs can no longer be inspected, resumed or re-run. Once the 7-day noncurrent window has passed, the data cannot be recovered. `data_retention_days` (default 30) adds a lifecycle configuration to the metadata bucket that expires objects, expires noncurrent versions 7 days after they become noncurrent (the bucket is versioned; a fixed window, so data is removed at the age and the last version of each object lingers up to 7 more days) and aborts incomplete multipart uploads after 7 days. `0` or `null` creates none and keeps everything. Without `separate_fast_registration_bucket` the code bundles live in the same bucket and expire with it; with it, the second bucket keeps its own `fast_registration_retention_days` rule.
+
+The rule applies to objects already in the bucket, not only to new ones. The first `terraform apply` after you upgrade to a version that has this variable, left at the default, deletes everything more than 30 days old as soon as the storage service next runs its lifecycle job, with no confirmation. To keep existing data, set `data_retention_days` to `0`, `null` or an age longer than your oldest data before that apply.
+
+The UI still lists runs whose data has been deleted, and opening their inputs or outputs fails. Cached task outputs older than the age are deleted too, so a later run that hits such a cache entry can fail: turn caching off or bump the cache version for long-lived caches, or raise the age.
+
+There is no cold-storage setting: the provider's lifecycle transition takes a storage class, but CoreWeave's documentation names no colder class to move AI Object Storage data to, so `data_cold_storage_days` and `data_cold_storage_class` are not added. The Terraform state backend bucket is yours (this repository creates none) and never gets a rule.
 
 ## Outputs
 
@@ -190,7 +201,7 @@ These were not run against a live account:
 ## Conservative readings
 
 - One bucket by default, as the deploy page sets both bucket values to the same name. With
-  `separate_fast_registration_bucket = true` a second bucket gets the expiry rule; the metadata bucket never does.
+  `separate_fast_registration_bucket = true` a second bucket gets the fast-registration expiry rule; the metadata bucket gets only the `data_retention_days` rule.
   Clusters in different pools need different metadata buckets.
 - The access policy uses `principals = ["*"]` exactly as the doc's JSON does. Policy resources are bucket names rather
   than references so the policy is created before the buckets (CoreWeave requires a policy first).

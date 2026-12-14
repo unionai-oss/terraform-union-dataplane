@@ -244,30 +244,6 @@ run "labels_merge_over_defaults" {
   }
 }
 
-run "api_endpoint_needs_authorized_networks" {
-  command = plan
-
-  variables {
-    master_authorized_networks = []
-  }
-
-  expect_failures = [var.master_authorized_networks]
-}
-
-run "open_api_endpoint_needs_explicit_opt_in" {
-  command = plan
-
-  variables {
-    master_authorized_networks = []
-    allow_public_api_endpoint  = true
-  }
-
-  assert {
-    condition     = length(local.cluster_security.master_authorized_networks) == 0
-    error_message = "an empty list is accepted only with allow_public_api_endpoint = true"
-  }
-}
-
 run "pools_optional_enabled" {
   command = plan
 
@@ -305,4 +281,18 @@ run "rejects_burstable_system_pool" {
   }
 
   expect_failures = [var.system_node_pool]
+}
+
+# A zonal cluster lives in zones[0], not the region (main.tf); README Apply step 2 runs this command.
+run "zonal_cluster_kubeconfig_names_the_zone" {
+  command = plan
+
+  variables {
+    regional = false
+  }
+
+  assert {
+    condition     = output.kubeconfig_command == "gcloud container clusters get-credentials union-dataplane --zone zone-a --project test-project"
+    error_message = "a zonal cluster's kubeconfig command names its zone; got: ${output.kubeconfig_command}"
+  }
 }

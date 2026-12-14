@@ -12,5 +12,22 @@
   "node_service_account_email": "union-dataplane-nodes@example-project.iam.gserviceaccount.com",
   "project_id": "example-project",
   "region": "example-region1",
+  "sandbox_runtimes": {
+    "gvisor": {
+      "enabled": false
+    },
+    "microvm": {
+      "enabled": false,
+      "node_selector": {
+        "sandbox.flyte.org/runtime": "kata"
+      },
+      "toleration": {
+        "effect": "NoSchedule",
+        "key": "sandbox.flyte.org/runtime",
+        "operator": "Equal",
+        "value": "kata"
+      }
+    }
+  },
   "service_account_email": "union-dataplane-system@example-project.iam.gserviceaccount.com"
 }

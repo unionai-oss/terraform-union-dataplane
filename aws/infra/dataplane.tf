@@ -10,6 +10,15 @@ locals {
     metadata = local.metadata_bucket
     fast_reg = local.fast_reg_bucket
   }
+
+  # 0 or null keeps everything: no delete rule. Cold storage can be on without it, and then only moves objects.
+  data_retention_on    = coalesce(var.data_retention_days, 0) > 0
+  data_cold_storage_on = coalesce(var.data_cold_storage_days, 0) > 0
+
+  # Old versions of the versioned metadata bucket are deleted this many days after they become noncurrent: long enough to
+  # recover an accidental overwrite, short enough that the delete at data_retention_days actually frees storage.
+  # A fixed window, not data_retention_days, so data does not live twice as long as the setting.
+  data_noncurrent_days = 7
 }
 
 resource "aws_s3_bucket" "this" {
@@ -101,6 +110,57 @@ resource "aws_s3_bucket_lifecycle_configuration" "fast_reg" {
       days = var.fast_registration_expiration_days
     }
   }
+}
+
+# Flyte never cleans up its own run data, so the metadata bucket expires it. A bucket has one lifecycle configuration,
+# and the fast-registration bucket's is above, so this one is for the metadata bucket alone.
+resource "aws_s3_bucket_lifecycle_configuration" "metadata" {
+  # No retention and no cold storage means nothing to configure, so no lifecycle configuration at all.
+  count = local.data_retention_on || local.data_cold_storage_on ? 1 : 0
+
+  bucket = aws_s3_bucket.this["metadata"].id
+
+  rule {
+    id     = "expire-data"
+    status = "Enabled"
+
+    filter {}
+
+    # Expiration is a block, so it exists only when retention is on.
+    dynamic "expiration" {
+      # Off for data_retention_days of 0 or null, when nothing may expire.
+      for_each = local.data_retention_on ? [1] : []
+      content {
+        days = var.data_retention_days
+      }
+    }
+
+    # The bucket is versioned: expiring the live object only leaves a delete marker over it, so old versions go too.
+    dynamic "noncurrent_version_expiration" {
+      # Same condition: noncurrent versions only need expiring when the live objects do.
+      for_each = local.data_retention_on ? [1] : []
+      content {
+        noncurrent_days = local.data_noncurrent_days
+      }
+    }
+
+    # Optional colder storage class before the expiration fires.
+    dynamic "transition" {
+      # Transition is a block, so it exists only when a cold-storage age is set.
+      for_each = local.data_cold_storage_on ? [1] : []
+      content {
+        days          = var.data_cold_storage_days
+        storage_class = var.data_cold_storage_class
+      }
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  # The AWS provider docs: lifecycle configuration and versioning on one bucket race unless this one waits.
+  depends_on = [aws_s3_bucket_versioning.metadata]
 }
 
 resource "aws_ecr_repository" "image_builder" {

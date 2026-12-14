@@ -55,7 +55,8 @@ output "helm_values" {
 
 output "kubeconfig_command" {
   description = "Command that writes a kubeconfig entry for the cluster."
-  value       = "gcloud container clusters get-credentials ${module.gke.name} --region ${var.region} --project ${var.project_id}"
+  # The module puts a zonal cluster in zones[0], not the region (main.tf), so gcloud is told which.
+  value = "gcloud container clusters get-credentials ${module.gke.name} ${var.regional ? "--region ${var.region}" : "--zone ${local.zones[0]}"} --project ${var.project_id}"
 }
 
 output "namespace" {
@@ -76,6 +77,18 @@ output "project_id" {
 output "region" {
   description = "GCP region (global.GCP_REGION)."
   value       = var.region
+}
+
+output "sandbox_runtimes" {
+  description = "Which sandbox node pools exist, for the helm root: gvisor (GKE's own RuntimeClass and taint, nothing to install) and microvm, with the node selector and toleration its RuntimeClass must carry because GKE does not set them on this pool."
+  value = {
+    gvisor = { enabled = var.gvisor_node_pool.enabled }
+    microvm = {
+      enabled       = var.microvm_node_pool.enabled
+      node_selector = local.microvm_scheduling.labels
+      toleration    = local.microvm_scheduling.toleration
+    }
+  }
 }
 
 output "service_account_email" {

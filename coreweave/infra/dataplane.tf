@@ -8,6 +8,14 @@ locals {
   # separate one with an expiry rule is requested.
   fast_registration_bucket = var.separate_fast_registration_bucket ? "${local.unique_name}-fast-reg" : local.metadata_bucket
   bucket_names             = distinct([local.metadata_bucket, local.fast_registration_bucket])
+
+  # 0 or null keeps everything: no expiration rule.
+  data_retention_on = coalesce(var.data_retention_days, 0) > 0
+
+  # Old versions of the versioned metadata bucket are deleted this many days after they become noncurrent: long enough to
+  # recover an accidental overwrite, short enough that the delete at data_retention_days actually frees storage.
+  # A fixed window, not data_retention_days, so data does not live twice as long as the setting.
+  data_noncurrent_days = 7
 }
 
 # The organization needs at least one access policy before a bucket can be created, and without one every request
@@ -55,6 +63,39 @@ resource "coreweave_object_storage_bucket" "fast_registration" {
 
   # CoreWeave rejects bucket creation until the organization has an access policy.
   depends_on = [coreweave_object_storage_organization_access_policy.this]
+}
+
+# Flyte never cleans up its own run data, so the metadata bucket expires it. Without a separate fast-registration
+# bucket the code bundles live here too and expire with it. The bucket is versioned, so old versions go as well.
+resource "coreweave_object_storage_bucket_lifecycle_configuration" "metadata" {
+  # Retention off means nothing to configure (there is no cold-storage setting here), so no lifecycle configuration at all.
+  count = local.data_retention_on ? 1 : 0
+
+  bucket = coreweave_object_storage_bucket.metadata.name
+
+  rule {
+    id     = "expire-data"
+    status = "Enabled"
+
+    filter {
+      prefix = ""
+    }
+
+    expiration {
+      days = var.data_retention_days
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = local.data_noncurrent_days
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
+  # The lifecycle write races the versioning one on the same bucket.
+  depends_on = [coreweave_object_storage_bucket_versioning.metadata]
 }
 
 # TTL on code bundles bounds cost (data-retention recommendation).

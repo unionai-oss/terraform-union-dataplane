@@ -27,6 +27,44 @@ variable "compartment_ocid" {
   description = "OCID of the compartment that holds the OKE cluster, buckets, registry repository and policy."
 }
 
+variable "data_cold_storage_class" {
+  type        = string
+  description = "Storage tier that data_cold_storage_days moves objects to: INFREQUENT_ACCESS (default) or ARCHIVE. Archive objects must be restored before Union can read them. Each bills a minimum storage duration (31 days for Infrequent Access, 90 for Archive) even when data_retention_days deletes the object sooner."
+  default     = "INFREQUENT_ACCESS"
+
+  validation {
+    condition     = contains(["INFREQUENT_ACCESS", "ARCHIVE"], var.data_cold_storage_class)
+    error_message = "data_cold_storage_class must be one of INFREQUENT_ACCESS, ARCHIVE."
+  }
+}
+
+variable "data_cold_storage_days" {
+  type        = number
+  description = "Move objects in the data bucket to data_cold_storage_class this many days after they were written, before data_retention_days deletes them. Default null: off (0 is also off). Must be less than data_retention_days when that is on."
+  default     = null
+
+  validation {
+    condition     = var.data_cold_storage_days == null || try(var.data_cold_storage_days >= 0 && floor(var.data_cold_storage_days) == var.data_cold_storage_days, false)
+    error_message = "data_cold_storage_days must be null or a whole number of days, 0 or more (0 or null: off)."
+  }
+
+  validation {
+    condition     = coalesce(var.data_cold_storage_days, 0) == 0 || coalesce(var.data_retention_days, 0) == 0 || coalesce(var.data_cold_storage_days, 0) < coalesce(var.data_retention_days, 0)
+    error_message = "data_cold_storage_days must be less than data_retention_days, or the objects are deleted before they move."
+  }
+}
+
+variable "data_retention_days" {
+  type        = number
+  description = "Delete objects from the data bucket this many days after they were written: run metadata, inputs, outputs, code bundles and checkpoints, so older runs can no longer be inspected, resumed or re-run. Default 30. 0 or null keeps everything (no delete rule)."
+  default     = 30
+
+  validation {
+    condition     = var.data_retention_days == null || try(var.data_retention_days >= 0 && floor(var.data_retention_days) == var.data_retention_days, false)
+    error_message = "data_retention_days must be null or a whole number of days, 0 or more (0 or null: no delete rule)."
+  }
+}
+
 variable "fast_registration_retention_days" {
   type        = number
   description = "Days after which objects in the fast-registration bucket are deleted (docs suggest e.g. 7)."

@@ -5,6 +5,10 @@ locals {
   # Extra subnets for the product layer, merged into the VNet in main.tf. The dataplane needs none; the sibling
   # terraform-flyte/azure adds its delegated Postgres subnet here, so main.tf stays the same text in both repos.
   product_subnets = {}
+
+  # 0 or null keeps everything: no delete action. Cold storage can be on without it, and then only moves blobs.
+  data_retention_on    = coalesce(var.data_retention_days, 0) > 0
+  data_cold_storage_on = coalesce(var.data_cold_storage_days, 0) > 0
 }
 
 # Blob storage must have the hierarchical namespace (Data Lake Gen2): Union uses abfs://.
@@ -45,6 +49,35 @@ resource "azurerm_storage_container" "metadata" {
   name                  = "${var.name}-metadata"
   storage_account_id    = azurerm_storage_account.this.id
   container_access_type = "private"
+}
+
+# Flyte never cleans up its own run data, so the container's blobs expire. The one container also holds fast-registration
+# code bundles, so they expire with it. Blob versioning is off (not supported with the hierarchical namespace), so there are no
+# old versions to delete. The tier that data_cold_storage_class names is the only one of the three attributes set.
+resource "azurerm_storage_management_policy" "this" {
+  # No retention and no cold storage means nothing to configure, so no management policy at all.
+  count = local.data_retention_on || local.data_cold_storage_on ? 1 : 0
+
+  storage_account_id = azurerm_storage_account.this.id
+
+  rule {
+    name    = "expire-data"
+    enabled = true
+
+    filters {
+      blob_types   = ["blockBlob"]
+      prefix_match = ["${azurerm_storage_container.metadata.name}/"]
+    }
+
+    actions {
+      base_blob {
+        delete_after_days_since_modification_greater_than          = local.data_retention_on ? var.data_retention_days : null
+        tier_to_cool_after_days_since_modification_greater_than    = local.data_cold_storage_on && var.data_cold_storage_class == "cool" ? var.data_cold_storage_days : null
+        tier_to_cold_after_days_since_modification_greater_than    = local.data_cold_storage_on && var.data_cold_storage_class == "cold" ? var.data_cold_storage_days : null
+        tier_to_archive_after_days_since_modification_greater_than = local.data_cold_storage_on && var.data_cold_storage_class == "archive" ? var.data_cold_storage_days : null
+      }
+    }
+  }
 }
 
 resource "azurerm_container_registry" "this" {

@@ -32,4 +32,10 @@ override_resource {
 
 run "plans" {
   command = plan
+
+  # No example sets data_retention_days, so every shipped configuration gets the default rule.
+  assert {
+    condition     = length([for r in google_storage_bucket.metadata.lifecycle_rule : r if one(r.action).type == "Delete" && one(r.condition).age == 30]) == 1
+    error_message = "every example gets the default rule: delete at 30 days; an example that sets data_retention_days needs its own assertion"
+  }
 }

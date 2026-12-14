@@ -125,6 +125,8 @@ by design.
 | `cluster_endpoint_private_access_cidrs`, `cluster_endpoint_public_access`, `cluster_endpoint_public_access_cidrs` | See Prerequisites. |
 | `vpc_cidr`, `private_subnet_cidrs`, `public_subnet_cidrs`, `single_nat_gateway` | Network. Pod IPs come from the private subnets; subnets cannot be resized later. |
 | `kubernetes_version` | EKS version, default `1.34`. |
+| `data_retention_days` | Expire objects in the metadata bucket this many days after they were written (default 30; `0` or `null` keeps everything, no lifecycle rule). See Data retention. |
+| `data_cold_storage_days`, `data_cold_storage_class` | Optional, off by default (`null` or `0`): transition objects to `GLACIER_IR` (default), `STANDARD_IA`, `ONEZONE_IA`, `INTELLIGENT_TIERING`, `GLACIER` or `DEEP_ARCHIVE` this many days after they were written; must be less than `data_retention_days`. |
 | `fast_registration_expiration_days` | Code-bundle retention, default 7. |
 | `tags` | Extra tags merged over `managed-by` and `stack`; applied through the provider's `default_tags`. |
 
@@ -136,6 +138,18 @@ by design.
 | `union_org_name` | Required: your Union organization (`global.ORG_NAME`). |
 | `union_control_plane_host` | Required: the control plane hostname, no scheme or port (`global.CONTROLPLANE_HOST`). Copy it from your Union console or the Union deploy documentation; it is not derived from the org name. |
 | `union_client_id` | Required: the client ID `uctl selfserve provision-dataplane-resources` printed (`global.AUTH_CLIENT_ID`). Its secret is in `union-secret-auth`, never here. |
+
+## Data retention
+
+Expiring objects means the metadata bucket's run metadata, inputs and outputs, code bundles, checkpoints and run history older than the age are gone: those runs can no longer be inspected, resumed or re-run. Once the 7-day noncurrent window has passed, the data cannot be recovered. `data_retention_days` (default 30) adds an S3 lifecycle configuration to the metadata bucket that expires objects, expires noncurrent versions 7 days after they become noncurrent (the bucket is versioned, so an expiry alone only leaves a delete marker; a fixed window, long enough to recover an accidental overwrite). Data is removed at the age, and the last version of each object lingers up to 7 more days as a noncurrent version. It also aborts incomplete multipart uploads after 7 days. `0` or `null` creates no configuration and keeps everything. The fast-registration bucket keeps its own configuration (`fast_registration_expiration_days`); S3 allows one per bucket, so the two are separate resources.
+
+The rule applies to objects already in the bucket, not only to new ones. The first `terraform apply` after you upgrade to a version that has this variable, left at the default, deletes everything more than 30 days old as soon as the storage service next runs its lifecycle job, with no confirmation. To keep existing data, set `data_retention_days` to `0`, `null` or an age longer than your oldest data before that apply.
+
+`data_cold_storage_days` (off by default) transitions objects to `data_cold_storage_class` before they expire. `GLACIER` and `DEEP_ARCHIVE` objects must be restored before Flyte can read them, and `STANDARD_IA`, `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and `DEEP_ARCHIVE` bill a minimum storage duration (30 days for `STANDARD_IA` and `ONEZONE_IA`, 90 for `GLACIER_IR` and `GLACIER`, 180 for `DEEP_ARCHIVE`), so an object expired sooner is still charged for the rest of it (early deletion charge). S3 moves objects to `STANDARD_IA` or `ONEZONE_IA` no sooner than 30 days. S3 by default does not transition objects smaller than 128 KB, and most metadata objects are small, so cold storage saves less than the byte count suggests.
+
+The UI still lists runs whose data has been deleted, and opening their inputs or outputs fails. Cached task outputs older than the age are deleted too, so a later run that hits such a cache entry can fail: turn caching off or bump the cache version for long-lived caches, or raise the age.
+
+The Terraform state backend bucket is yours (this repository creates none) and never gets a rule.
 
 ## Outputs
 
@@ -182,7 +196,7 @@ chart version, compare its `values.aws.yaml` with these keys.
   share the role; the OIDC audience condition limits it to this cluster.
 - The S3 public access block is a standard safeguard the docs do not mention.
 - No bucket `force_destroy`: destroying non-empty buckets fails by design.
-- No lifecycle rule on the metadata bucket; the docs point to a data-retention page without a rule for it.
+- Metadata bucket lifecycle: the docs point to a data-retention page without a rule for it; `data_retention_days` (Data retention) adds one, 30 days by default.
 - Only `global.CONTROLPLANE_HOST` is set: the chart reads the older `global.UNION_CONTROL_PLANE_HOST` only as a
   deprecated fallback.
 

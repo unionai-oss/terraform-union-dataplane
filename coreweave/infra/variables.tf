@@ -10,6 +10,17 @@ variable "allow_public_api_endpoint" {
   default     = false
 }
 
+variable "data_retention_days" {
+  type        = number
+  description = "Delete objects from the data bucket this many days after they were written: run metadata, inputs, outputs, code bundles and checkpoints, so older runs can no longer be inspected, resumed or re-run. Default 30. 0 or null keeps everything (no delete rule)."
+  default     = 30
+
+  validation {
+    condition     = var.data_retention_days == null || try(var.data_retention_days >= 0 && floor(var.data_retention_days) == var.data_retention_days, false)
+    error_message = "data_retention_days must be null or a whole number of days, 0 or more (0 or null: no delete rule)."
+  }
+}
+
 variable "fast_registration_retention_days" {
   type        = number
   description = "Days after which objects in the separate fast-registration bucket expire. Only used when separate_fast_registration_bucket is true."
